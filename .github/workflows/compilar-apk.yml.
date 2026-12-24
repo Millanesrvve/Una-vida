@@ -1,0 +1,128 @@
+
+name: Compilar APK de Una Vida
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Descargar el repositorio
+      - name: Descargar proyecto
+        uses: actions/checkout@v7
+
+      # 2. Instalar Java 17
+      - name: Configurar Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # 3. Configurar Android SDK
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v4
+
+      # 4. Buscar y descomprimir el ZIP
+      - name: Descomprimir proyecto
+        shell: bash
+        run: |
+          set -e
+
+          ZIP_FILE=$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: No se encontró ningún ZIP en la raíz."
+            exit 1
+          fi
+
+          echo "ZIP encontrado: $ZIP_FILE"
+
+          mkdir -p project
+          unzip -q "$ZIP_FILE" -d project
+
+          echo "Contenido extraído:"
+          ls -la project/
+
+      # 5. Instalar Android SDK 37.0
+      - name: Instalar herramientas Android
+        run: |
+          sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+
+      # 6. Localizar Gradle y preparar firma
+      - name: Preparar proyecto
+        shell: bash
+        run: |
+          set -e
+
+          echo "Buscando Gradle Wrapper..."
+
+          WRAPPER=$(find project -type f -name gradlew -print -quit)
+
+          if [ -z "$WRAPPER" ]; then
+            echo "ERROR: No se encontró gradlew."
+            find project -maxdepth 5 -type f
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$WRAPPER")
+
+          echo "Proyecto encontrado: $PROJECT_DIR"
+
+          if [ ! -f "$PROJECT_DIR/settings.gradle.kts" ] && [ ! -f "$PROJECT_DIR/settings.gradle" ]; then
+            echo "ERROR: No se encontró settings.gradle."
+            exit 1
+          fi
+
+          if [ ! -d "$PROJECT_DIR/app" ]; then
+            echo "ERROR: No se encontró el módulo app."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          # Crear firma Debug
+          if [ ! -f "$PROJECT_DIR/debug.keystore" ]; then
+            keytool -genkeypair -noprompt \
+              -keystore "$PROJECT_DIR/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          chmod +x "$WRAPPER"
+
+      # 7. Compilar APK
+      - name: Compilar APK Debug
+        shell: bash
+        run: |
+          set -e
+
+          cd "$PROJECT_DIR"
+
+          echo "Iniciando compilación..."
+
+          ./gradlew --no-daemon --stacktrace assembleDebug
+
+          echo "Compilación finalizada."
+
+          echo "APK generado:"
+          ls -lh app/build/outputs/apk/debug/
+
+      # 8. Guardar APK para descargar
+      - name: Guardar APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: Una-Vida-APK
+          path: project/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
